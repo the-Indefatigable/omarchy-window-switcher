@@ -1,0 +1,429 @@
+import Quickshell
+import Quickshell.Hyprland
+import Quickshell.Io
+import Quickshell.Wayland
+import QtQuick
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+
+// macOS-style Cmd+Tab over windows, switching live. Hyprland sends the global
+// shortcuts below (bound in ~/.config/hypr/bindings.lua):
+//   map-switcher:next    Super+Tab          switch to the next window right away;
+//                                           the switcher shows while Super is held
+//   map-switcher:prev    Super+Shift+Tab    the same, backwards
+//   map-switcher:commit  Super released     hide the switcher
+// One entry per window (a tabbed group counts once), most recently used first.
+// Windows on special workspaces (scratchpads, the agent console) are left out.
+// The window list is kept current from Hyprland's events, so a press never
+// waits on hyprctl. While open the switcher holds the keyboard, which is how
+// it sees Super being let go; Hyprland still shows each window the moment Tab
+// picks it, and the window gets the keyboard as the switcher closes.
+Item {
+  id: root
+
+  property var shell: null
+  property var manifest: null
+
+  // A session runs from the first Super+Tab until Super is released.
+  property bool opened: false
+  property var apps: []
+  property int selectedIndex: 0
+  property var sessionScreen: null
+
+  // `hyprctl clients -j`, refreshed in the background as windows change.
+  property var clients: []
+  property bool refreshAgain: false
+
+  // Window addresses (bare hex), most recently focused first, and the focused
+  // one. Focus changes the switcher makes during a session only count once
+  // Super is released, so walking past a window doesn't reorder the list.
+  property var mru: []
+  property string activeAddress: ""
+
+  // App name and icon by window class (only found entries are kept).
+  property var infoCache: ({})
+
+  // omarchy-shell shell call map.switcher setDebug 1  → logs to the shell journal
+  property bool debugLog: false
+
+  readonly property int iconSize: Style.space(64)
+  readonly property int cellSize: iconSize + Style.space(24)
+  readonly property int pad: Style.space(14)
+  readonly property var listEvents: ["openwindow", "movewindowv2", "togglegroup",
+    "moveintogroup", "moveoutofgroup", "changefloatingmode"]
+
+  function log(message) {
+    if (debugLog) console.log("map.switcher: " + message)
+  }
+
+  function bareAddress(address) {
+    var a = String(address || "").trim().toLowerCase()
+    return a.indexOf("0x") === 0 ? a.slice(2) : a
+  }
+
+  function moveToFront(address) {
+    if (!address) return
+    var next = [address]
+    for (var i = 0; i < mru.length && next.length < 200; i++)
+      if (mru[i] !== address) next.push(mru[i])
+    mru = next
+  }
+
+  function noteFocus(address) {
+    activeAddress = bareAddress(address)
+    if (!opened) moveToFront(activeAddress)
+  }
+
+  // ── Window list, kept current in the background ─────────────────────────
+  Process {
+    id: clientsProc
+    command: ["hyprctl", "clients", "-j"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var list = null
+        try { list = JSON.parse(text) } catch (e) {}
+        if (!Array.isArray(list)) return
+        root.clients = list
+        if (root.mru.length === 0) root.seed(list)
+      }
+    }
+    onExited: {
+      if (root.refreshAgain) {
+        root.refreshAgain = false
+        Qt.callLater(root.refresh)
+      }
+    }
+  }
+
+  function refresh() {
+    if (clientsProc.running) { refreshAgain = true; return }
+    clientsProc.running = true
+  }
+
+  // At most one refresh per 30 ms however fast events arrive.
+  Timer { id: refreshTimer; interval: 30; onTriggered: root.refresh() }
+  function scheduleRefresh() { if (!refreshTimer.running) refreshTimer.start() }
+
+  // Start from Hyprland's own focus history.
+  function seed(list) {
+    var known = list.filter(function(c) { return c && c.focusHistoryID >= 0 })
+    known.sort(function(a, b) { return a.focusHistoryID - b.focusHistoryID })
+    mru = known.map(function(c) { return root.bareAddress(c.address) })
+    if (!activeAddress && known.length > 0 && known[0].focusHistoryID === 0) activeAddress = mru[0]
+  }
+
+  Component.onCompleted: refresh()
+
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      var name = event ? String(event.name) : ""
+      if (name === "activewindowv2") {
+        var data = String(event.data || "")
+        root.noteFocus(data === "," ? "" : data)
+        root.scheduleRefresh()      // a tabbed group may show another window now
+      } else if (name === "closewindow") {
+        root.dropWindow(String(event.data || ""))
+        root.scheduleRefresh()
+      } else if (root.listEvents.indexOf(name) !== -1) {
+        root.scheduleRefresh()
+      }
+    }
+  }
+
+  function dropWindow(address) {
+    var a = bareAddress(address)
+    clients = clients.filter(function(c) { return root.bareAddress(c.address) !== a })
+    if (!opened) return
+    var index = -1
+    for (var i = 0; i < apps.length; i++) if (apps[i].address === a) index = i
+    if (index < 0) return
+    var next = apps.slice()
+    next.splice(index, 1)
+    if (next.length === 0) { opened = false; apps = []; return }
+    if (index < selectedIndex || selectedIndex >= next.length) selectedIndex = Math.max(0, selectedIndex - 1)
+    apps = next
+  }
+
+  function appInfo(appClass) {
+    var cached = infoCache[appClass]
+    if (cached) return cached
+    var entry = DesktopEntries.heuristicLookup(appClass)
+    var names = []
+    if (entry && entry.icon) names.push(entry.icon)
+    names.push(appClass)
+    names.push(String(appClass).toLowerCase())
+    var icon = ""
+    for (var i = 0; i < names.length && !icon; i++) icon = Quickshell.iconPath(names[i], true)
+    var info = {
+      name: entry && entry.name ? entry.name : appClass,
+      icon: icon || Quickshell.iconPath("application-x-executable", true)
+    }
+    if (entry) infoCache[appClass] = info
+    return info
+  }
+
+  // One entry per window, most recently used first.
+  function buildWindows() {
+    var titles = {}
+    var toplevels = Hyprland.toplevels.values
+    for (var t = 0; t < toplevels.length; t++)
+      titles[bareAddress(toplevels[t].address)] = toplevels[t].title
+    var byKey = {}
+    var order = []
+    for (var i = 0; i < clients.length; i++) {
+      var c = clients[i]
+      if (!c || !c.mapped || c.hidden || !c["class"]) continue
+      if (!c.workspace || !(c.workspace.id >= 1)) continue   // special workspaces
+      var address = bareAddress(c.address)
+      var key = address
+      if (Array.isArray(c.grouped) && c.grouped.length > 1)
+        key = c.grouped.map(bareAddress).sort().join(",")
+      var rank = mru.indexOf(address)
+      if (rank < 0) rank = 100000 + (c.focusHistoryID >= 0 ? c.focusHistoryID : 1000 + i)
+      var existing = byKey[key]
+      if (existing && existing.rank <= rank) continue
+      var info = appInfo(c["class"])
+      var title = String(titles[address] !== undefined ? titles[address] : (c.title || "")).trim()
+      var item = {
+        address: address,
+        rank: rank,
+        icon: info.icon,
+        name: title && title !== info.name ? info.name + " — " + title : info.name
+      }
+      if (existing) order[order.indexOf(existing)] = item
+      else order.push(item)
+      byKey[key] = item
+    }
+    order.sort(function(a, b) { return a.rank - b.rank })
+    return order
+  }
+
+  function focusedScreen() {
+    var monitor = Hyprland.focusedMonitor
+    var screens = Quickshell.screens
+    for (var i = 0; i < screens.length; i++)
+      if (monitor && screens[i].name === monitor.name) return screens[i]
+    return screens.length > 0 ? screens[0] : null
+  }
+
+  function focusWindow(app) {
+    if (!app || !/^[0-9a-f]+$/.test(app.address)) return
+    var target = "window = \"address:0x" + app.address + "\""
+    Hyprland.dispatch("hl.dsp.focus({ " + target + " })")
+    Hyprland.dispatch("hl.dsp.window.alter_zorder({ mode = \"top\", " + target + " })")
+  }
+
+  // ── Session ──────────────────────────────────────────────────────────────
+  // Super+Tab / Super+Shift+Tab: switch at once, and show the switcher.
+  function step(delta) {
+    delta = Number(delta) < 0 ? -1 : 1
+    if (!opened) {
+      var list = buildWindows()
+      log("open: " + list.length + " windows, active " + activeAddress)
+      if (list.length === 0) return
+      apps = list
+      // The first press goes to the most recent window that isn't the current one.
+      if (delta > 0) selectedIndex = list.length > 1 && list[0].address === activeAddress ? 1 : 0
+      else selectedIndex = list.length - 1
+      sessionScreen = focusedScreen()
+      focusTimer.stop()
+      opened = true
+      Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+    } else {
+      selectedIndex = (selectedIndex + delta + apps.length) % apps.length
+    }
+    log("switch to " + apps[selectedIndex].name)
+    focusWindow(apps[selectedIndex])
+  }
+
+  // Super released: the window is already on screen; hide the switcher, hand
+  // the window the keyboard, and remember where it ended.
+  function finish() {
+    if (!opened) return
+    var app = apps[selectedIndex]
+    opened = false
+    if (app) moveToFront(app.address)
+    log("finish on " + (app ? app.name : "nothing"))
+    pendingFocus = app
+    focusTries = 0
+    if (app) focusTimer.restart()
+  }
+
+  // While the switcher holds the keyboard, Hyprland shows the window a focus
+  // asks for but keeps the keyboard where it was. Once the switcher is gone,
+  // focus again until the window really has it.
+  property var pendingFocus: null
+  property int focusTries: 0
+  Timer {
+    id: focusTimer
+    interval: 25
+    repeat: true
+    onTriggered: {
+      var app = root.pendingFocus
+      if (!app || root.opened || root.activeAddress === app.address || root.focusTries >= 10) {
+        stop()
+        root.pendingFocus = null
+        return
+      }
+      root.focusTries++
+      root.focusWindow(app)
+    }
+  }
+
+
+  // The shell calls these.
+  function open(payloadJson) {
+    var payload = {}
+    try { payload = JSON.parse(payloadJson || "{}") } catch (e) {}
+    step(payload && payload.step === -1 ? -1 : 1)
+  }
+  function close() { finish() }
+  function cancel() {
+    finish()
+    if (root.shell && typeof root.shell.hide === "function")
+      root.shell.hide((root.manifest && root.manifest.id) || "map.switcher")
+  }
+
+  // Checks from a terminal: omarchy-shell shell call map.switcher debugState ""
+  function debugState() {
+    return JSON.stringify({ opened: opened, sel: selectedIndex, active: activeAddress,
+      apps: apps.map(function(a) { return a.name }) })
+  }
+  function setDebug(on) {
+    debugLog = String(on) === "1" || String(on) === "true"
+    return debugLog ? "on" : "off"
+  }
+
+  GlobalShortcut {
+    appid: "map-switcher"
+    name: "next"
+    description: "Window switcher: next window"
+    onPressed: { root.log("next"); root.step(1) }
+  }
+  GlobalShortcut {
+    appid: "map-switcher"
+    name: "prev"
+    description: "Window switcher: previous window"
+    onPressed: { root.log("prev"); root.step(-1) }
+  }
+  // Bound to the Super keys' release. Hyprland may deliver it as a press or a
+  // release; either ends the session, and does nothing when none is running.
+  GlobalShortcut {
+    appid: "map-switcher"
+    name: "commit"
+    description: "Window switcher: hide (Super released)"
+    onPressed: { root.log("commit pressed"); root.finish() }
+    onReleased: { root.log("commit released"); root.finish() }
+  }
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  // Just the card, centered on the monitor that had focus.
+  PanelWindow {
+    id: panel
+    visible: root.opened
+    screen: root.sessionScreen
+    color: "transparent"
+    exclusionMode: ExclusionMode.Ignore
+    WlrLayershell.namespace: "map-switcher"
+    WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+    implicitWidth: card.width
+    implicitHeight: card.height
+
+    // Super+Tab still reaches Hyprland's bindings while this has the keyboard;
+    // this only watches for Super being let go (and Escape).
+    Item {
+      id: keyCatcher
+      anchors.fill: parent
+      focus: true
+      Keys.onReleased: function(event) {
+        if (event.key === Qt.Key_Super_L || event.key === Qt.Key_Super_R || event.key === Qt.Key_Meta) {
+          // A quick Cmd+Tab tap lets go of Super ~50 ms after the switcher opens;
+          // that release is real and must close it.
+          root.log("qt super release")
+          root.finish()
+          event.accepted = true
+        }
+      }
+      Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Escape) { root.finish(); event.accepted = true }
+      }
+    }
+
+    BorderSurface {
+      id: card
+      readonly property real maxRowWidth: (root.sessionScreen ? root.sessionScreen.width : 1280)
+        - Style.gapsOut * 4 - root.pad * 2
+      width: Math.min(row.implicitWidth, maxRowWidth) + root.pad * 2 + contentLeftInset + contentRightInset
+      height: root.cellSize + label.implicitHeight + Style.space(8) + root.pad * 2 + contentTopInset + contentBottomInset
+      radius: Math.max(Style.cornerRadius, Style.space(12))
+      color: Commons.Color.menu.background
+      borderSpec: Border.surfaceSpec("menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(2)))
+
+      Column {
+        anchors.centerIn: parent
+        spacing: Style.space(8)
+
+        ListView {
+          id: row
+          orientation: ListView.Horizontal
+          implicitWidth: Math.max(root.cellSize, root.apps.length * root.cellSize)
+          width: Math.min(implicitWidth, card.maxRowWidth)
+          height: root.cellSize
+          clip: true
+          interactive: false
+          model: root.apps
+          currentIndex: root.selectedIndex
+          highlightMoveDuration: 0
+          onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
+
+          delegate: Rectangle {
+            required property int index
+            required property var modelData
+            width: root.cellSize
+            height: root.cellSize
+            radius: Math.max(Style.cornerRadius, Style.space(10))
+            color: index === root.selectedIndex ? Commons.Color.menu.selectedBackground : "transparent"
+            border.width: index === root.selectedIndex ? Math.max(1, Style.space(2)) : 0
+            border.color: Commons.Color.menu.selectedText
+
+            Image {
+              anchors.centerIn: parent
+              width: root.iconSize
+              height: root.iconSize
+              sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
+              fillMode: Image.PreserveAspectFit
+              smooth: true
+              mipmap: true
+              source: parent.modelData.icon
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              onClicked: {
+                root.selectedIndex = parent.index
+                root.focusWindow(parent.modelData)
+                root.finish()
+              }
+            }
+          }
+        }
+
+        Text {
+          id: label
+          anchors.horizontalCenter: parent.horizontalCenter
+          width: Math.min(implicitWidth, row.width)
+          textFormat: Text.PlainText
+          text: root.apps.length > 0 && root.apps[root.selectedIndex] ? root.apps[root.selectedIndex].name : strings.t("noApps")
+          color: Commons.Color.menu.text
+          font.family: Style.font.menuFamily
+          font.pixelSize: Style.font.title
+          elide: Text.ElideRight
+        }
+      }
+    }
+  }
+}
