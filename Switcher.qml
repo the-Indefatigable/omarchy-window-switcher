@@ -13,7 +13,7 @@ import qs.Ui
 //                                           the switcher shows while Super is held
 //   window-switcher:prev    Super+Shift+Tab    the same, backwards
 //   window-switcher:commit  Super released     hide the switcher
-// One entry per window (a tabbed group counts once), most recently used first.
+// One entry per workspace (all its tiles count once), most recently used first.
 // Windows on special workspaces (scratchpads, the agent console) are left out.
 // The window list is kept current from Hyprland's events, so a press never
 // waits on hyprctl. While open the switcher holds the keyboard, which is how
@@ -164,37 +164,44 @@ Item {
     return info
   }
 
-  // One entry per window, most recently used first.
+  // One entry per workspace, most recently used first. Tiles side by side,
+  // tabbed groups and floating windows on a workspace all count as that one
+  // entry, shown by (and switching to) the window used there last.
   function buildWindows() {
     let titles = {}
     let toplevels = Hyprland.toplevels.values
     for (let t = 0; t < toplevels.length; t++)
       titles[bareAddress(toplevels[t].address)] = toplevels[t].title
-    let byKey = {}
+    let byWorkspace = {}
+    let count = {}
     let order = []
     for (let i = 0; i < clients.length; i++) {
       let c = clients[i]
       if (!c || !c.mapped || c.hidden || !c["class"]) continue
       if (!c.workspace || !(c.workspace.id >= 1)) continue   // special workspaces
+      let key = String(c.workspace.id)
+      count[key] = (count[key] || 0) + 1
       let address = bareAddress(c.address)
-      let key = address
-      if (Array.isArray(c.grouped) && c.grouped.length > 1)
-        key = c.grouped.map(bareAddress).sort().join(",")
       let rank = mru.indexOf(address)
       if (rank < 0) rank = 100000 + (c.focusHistoryID >= 0 ? c.focusHistoryID : 1000 + i)
-      let existing = byKey[key]
+      let existing = byWorkspace[key]
       if (existing && existing.rank <= rank) continue
       let info = appInfo(c["class"])
       let title = String(titles[address] !== undefined ? titles[address] : (c.title || "")).trim()
       let item = {
         address: address,
+        workspace: key,
         rank: rank,
         icon: info.icon,
         name: title && title !== info.name ? info.name + " — " + title : info.name
       }
       if (existing) order[order.indexOf(existing)] = item
       else order.push(item)
-      byKey[key] = item
+      byWorkspace[key] = item
+    }
+    for (let j = 0; j < order.length; j++) {
+      let others = count[order[j].workspace] - 1
+      if (others > 0) order[j].name += "  (+" + others + ")"
     }
     order.sort(function(a, b) { return a.rank - b.rank })
     return order

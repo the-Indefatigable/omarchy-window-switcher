@@ -6,12 +6,12 @@ macOS-style **Cmd+Tab** for [Omarchy](https://omarchy.org): hold Super, tap Tab,
 
 ## How it works
 
-- **Super+Tab** switches to your most recently used other window right away, and shows the switcher with that window highlighted.
-- **Tab again** (still holding Super) moves on to the next window, again instantly. **Super+Shift+Tab** goes backwards.
+- **Super+Tab** switches to your most recently used other workspace right away, and shows the switcher with that window highlighted.
+- **Tab again** (still holding Super) moves on to the next one, again instantly. **Super+Shift+Tab** goes backwards.
 - **Let go of Super** and the switcher disappears; you stay where you landed.
 - A quick Super+Tab tap flips between your last two windows, just like on a Mac.
-- One entry per window, most recently used first. Windows tabbed together in a group count once. Windows on special workspaces (scratchpads) are left out.
-- **Escape** closes the switcher; clicking an icon jumps to that window.
+- One entry per workspace, most recently used first. Tiles side by side, tabbed groups and floating windows on a workspace all count as one entry; switching to it lands on the window you used there last. The label shows that window, plus how many others share the workspace (`+1`). Special workspaces (scratchpads) are left out.
+- **Escape** closes the switcher; clicking an icon jumps there.
 
 The window list is kept up to date in the background from Hyprland's events, so pressing Super+Tab never waits on anything.
 
