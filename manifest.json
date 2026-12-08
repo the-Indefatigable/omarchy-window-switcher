@@ -1,9 +1,10 @@
 {
   "schemaVersion": 1,
-  "id": "map.switcher",
+  "id": "io.github.the-indefatigable.window-switcher",
   "name": "Window switcher",
   "version": "1.0.0",
   "author": "the-Indefatigable",
+  "license": "MIT",
   "description": "macOS-style Cmd+Tab: Super+Tab switches to the next window at once; the switcher shows while Super is held",
   "kinds": [
     "overlay"

@@ -9,10 +9,10 @@ import qs.Ui
 
 // macOS-style Cmd+Tab over windows, switching live. Hyprland sends the global
 // shortcuts below (bound in ~/.config/hypr/bindings.lua):
-//   map-switcher:next    Super+Tab          switch to the next window right away;
+//   window-switcher:next    Super+Tab          switch to the next window right away;
 //                                           the switcher shows while Super is held
-//   map-switcher:prev    Super+Shift+Tab    the same, backwards
-//   map-switcher:commit  Super released     hide the switcher
+//   window-switcher:prev    Super+Shift+Tab    the same, backwards
+//   window-switcher:commit  Super released     hide the switcher
 // One entry per window (a tabbed group counts once), most recently used first.
 // Windows on special workspaces (scratchpads, the agent console) are left out.
 // The window list is kept current from Hyprland's events, so a press never
@@ -44,7 +44,7 @@ Item {
   // App name and icon by window class (only found entries are kept).
   property var infoCache: ({})
 
-  // omarchy-shell shell call map.switcher setDebug 1  → logs to the shell journal
+  // omarchy-shell shell call io.github.the-indefatigable.window-switcher setDebug 1  → logs to the shell journal
   property bool debugLog: false
 
   readonly property int iconSize: Style.space(64)
@@ -54,18 +54,18 @@ Item {
     "moveintogroup", "moveoutofgroup", "changefloatingmode"]
 
   function log(message) {
-    if (debugLog) console.log("map.switcher: " + message)
+    if (debugLog) console.log("window-switcher: " + message)
   }
 
   function bareAddress(address) {
-    var a = String(address || "").trim().toLowerCase()
+    let a = String(address || "").trim().toLowerCase()
     return a.indexOf("0x") === 0 ? a.slice(2) : a
   }
 
   function moveToFront(address) {
     if (!address) return
-    var next = [address]
-    for (var i = 0; i < mru.length && next.length < 200; i++)
+    let next = [address]
+    for (let i = 0; i < mru.length && next.length < 200; i++)
       if (mru[i] !== address) next.push(mru[i])
     mru = next
   }
@@ -81,7 +81,7 @@ Item {
     command: ["hyprctl", "clients", "-j"]
     stdout: StdioCollector {
       onStreamFinished: {
-        var list = null
+        let list = null
         try { list = JSON.parse(text) } catch (e) {}
         if (!Array.isArray(list)) return
         root.clients = list
@@ -107,7 +107,7 @@ Item {
 
   // Start from Hyprland's own focus history.
   function seed(list) {
-    var known = list.filter(function(c) { return c && c.focusHistoryID >= 0 })
+    let known = list.filter(function(c) { return c && c.focusHistoryID >= 0 })
     known.sort(function(a, b) { return a.focusHistoryID - b.focusHistoryID })
     mru = known.map(function(c) { return root.bareAddress(c.address) })
     if (!activeAddress && known.length > 0 && known[0].focusHistoryID === 0) activeAddress = mru[0]
@@ -118,9 +118,9 @@ Item {
   Connections {
     target: Hyprland
     function onRawEvent(event) {
-      var name = event ? String(event.name) : ""
+      let name = event ? String(event.name) : ""
       if (name === "activewindowv2") {
-        var data = String(event.data || "")
+        let data = String(event.data || "")
         root.noteFocus(data === "," ? "" : data)
         root.scheduleRefresh()      // a tabbed group may show another window now
       } else if (name === "closewindow") {
@@ -133,13 +133,13 @@ Item {
   }
 
   function dropWindow(address) {
-    var a = bareAddress(address)
+    let a = bareAddress(address)
     clients = clients.filter(function(c) { return root.bareAddress(c.address) !== a })
     if (!opened) return
-    var index = -1
-    for (var i = 0; i < apps.length; i++) if (apps[i].address === a) index = i
+    let index = -1
+    for (let i = 0; i < apps.length; i++) if (apps[i].address === a) index = i
     if (index < 0) return
-    var next = apps.slice()
+    let next = apps.slice()
     next.splice(index, 1)
     if (next.length === 0) { opened = false; apps = []; return }
     if (index < selectedIndex || selectedIndex >= next.length) selectedIndex = Math.max(0, selectedIndex - 1)
@@ -147,16 +147,16 @@ Item {
   }
 
   function appInfo(appClass) {
-    var cached = infoCache[appClass]
+    let cached = infoCache[appClass]
     if (cached) return cached
-    var entry = DesktopEntries.heuristicLookup(appClass)
-    var names = []
+    let entry = DesktopEntries.heuristicLookup(appClass)
+    let names = []
     if (entry && entry.icon) names.push(entry.icon)
     names.push(appClass)
     names.push(String(appClass).toLowerCase())
-    var icon = ""
-    for (var i = 0; i < names.length && !icon; i++) icon = Quickshell.iconPath(names[i], true)
-    var info = {
+    let icon = ""
+    for (let i = 0; i < names.length && !icon; i++) icon = Quickshell.iconPath(names[i], true)
+    let info = {
       name: entry && entry.name ? entry.name : appClass,
       icon: icon || Quickshell.iconPath("application-x-executable", true)
     }
@@ -166,27 +166,27 @@ Item {
 
   // One entry per window, most recently used first.
   function buildWindows() {
-    var titles = {}
-    var toplevels = Hyprland.toplevels.values
-    for (var t = 0; t < toplevels.length; t++)
+    let titles = {}
+    let toplevels = Hyprland.toplevels.values
+    for (let t = 0; t < toplevels.length; t++)
       titles[bareAddress(toplevels[t].address)] = toplevels[t].title
-    var byKey = {}
-    var order = []
-    for (var i = 0; i < clients.length; i++) {
-      var c = clients[i]
+    let byKey = {}
+    let order = []
+    for (let i = 0; i < clients.length; i++) {
+      let c = clients[i]
       if (!c || !c.mapped || c.hidden || !c["class"]) continue
       if (!c.workspace || !(c.workspace.id >= 1)) continue   // special workspaces
-      var address = bareAddress(c.address)
-      var key = address
+      let address = bareAddress(c.address)
+      let key = address
       if (Array.isArray(c.grouped) && c.grouped.length > 1)
         key = c.grouped.map(bareAddress).sort().join(",")
-      var rank = mru.indexOf(address)
+      let rank = mru.indexOf(address)
       if (rank < 0) rank = 100000 + (c.focusHistoryID >= 0 ? c.focusHistoryID : 1000 + i)
-      var existing = byKey[key]
+      let existing = byKey[key]
       if (existing && existing.rank <= rank) continue
-      var info = appInfo(c["class"])
-      var title = String(titles[address] !== undefined ? titles[address] : (c.title || "")).trim()
-      var item = {
+      let info = appInfo(c["class"])
+      let title = String(titles[address] !== undefined ? titles[address] : (c.title || "")).trim()
+      let item = {
         address: address,
         rank: rank,
         icon: info.icon,
@@ -201,16 +201,16 @@ Item {
   }
 
   function focusedScreen() {
-    var monitor = Hyprland.focusedMonitor
-    var screens = Quickshell.screens
-    for (var i = 0; i < screens.length; i++)
+    let monitor = Hyprland.focusedMonitor
+    let screens = Quickshell.screens
+    for (let i = 0; i < screens.length; i++)
       if (monitor && screens[i].name === monitor.name) return screens[i]
     return screens.length > 0 ? screens[0] : null
   }
 
   function focusWindow(app) {
     if (!app || !/^[0-9a-f]+$/.test(app.address)) return
-    var target = "window = \"address:0x" + app.address + "\""
+    let target = "window = \"address:0x" + app.address + "\""
     Hyprland.dispatch("hl.dsp.focus({ " + target + " })")
     Hyprland.dispatch("hl.dsp.window.alter_zorder({ mode = \"top\", " + target + " })")
   }
@@ -220,7 +220,7 @@ Item {
   function step(delta) {
     delta = Number(delta) < 0 ? -1 : 1
     if (!opened) {
-      var list = buildWindows()
+      let list = buildWindows()
       log("open: " + list.length + " windows, active " + activeAddress)
       if (list.length === 0) return
       apps = list
@@ -242,7 +242,7 @@ Item {
   // the window the keyboard, and remember where it ended.
   function finish() {
     if (!opened) return
-    var app = apps[selectedIndex]
+    let app = apps[selectedIndex]
     opened = false
     if (app) moveToFront(app.address)
     log("finish on " + (app ? app.name : "nothing"))
@@ -261,7 +261,7 @@ Item {
     interval: 25
     repeat: true
     onTriggered: {
-      var app = root.pendingFocus
+      let app = root.pendingFocus
       if (!app || root.opened || root.activeAddress === app.address || root.focusTries >= 10) {
         stop()
         root.pendingFocus = null
@@ -275,7 +275,7 @@ Item {
 
   // The shell calls these.
   function open(payloadJson) {
-    var payload = {}
+    let payload = {}
     try { payload = JSON.parse(payloadJson || "{}") } catch (e) {}
     step(payload && payload.step === -1 ? -1 : 1)
   }
@@ -283,10 +283,10 @@ Item {
   function cancel() {
     finish()
     if (root.shell && typeof root.shell.hide === "function")
-      root.shell.hide((root.manifest && root.manifest.id) || "map.switcher")
+      root.shell.hide((root.manifest && root.manifest.id) || "io.github.the-indefatigable.window-switcher")
   }
 
-  // Checks from a terminal: omarchy-shell shell call map.switcher debugState ""
+  // Checks from a terminal: omarchy-shell shell call io.github.the-indefatigable.window-switcher debugState ""
   function debugState() {
     return JSON.stringify({ opened: opened, sel: selectedIndex, active: activeAddress,
       apps: apps.map(function(a) { return a.name }) })
@@ -297,13 +297,13 @@ Item {
   }
 
   GlobalShortcut {
-    appid: "map-switcher"
+    appid: "window-switcher"
     name: "next"
     description: "Window switcher: next window"
     onPressed: { root.log("next"); root.step(1) }
   }
   GlobalShortcut {
-    appid: "map-switcher"
+    appid: "window-switcher"
     name: "prev"
     description: "Window switcher: previous window"
     onPressed: { root.log("prev"); root.step(-1) }
@@ -311,7 +311,7 @@ Item {
   // Bound to the Super keys' release. Hyprland may deliver it as a press or a
   // release; either ends the session, and does nothing when none is running.
   GlobalShortcut {
-    appid: "map-switcher"
+    appid: "window-switcher"
     name: "commit"
     description: "Window switcher: hide (Super released)"
     onPressed: { root.log("commit pressed"); root.finish() }
@@ -327,7 +327,7 @@ Item {
     screen: root.sessionScreen
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.namespace: "map-switcher"
+    WlrLayershell.namespace: "window-switcher"
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
     implicitWidth: card.width
