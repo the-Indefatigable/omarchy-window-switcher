@@ -41,6 +41,11 @@ Item {
   property var mru: []
   property string activeAddress: ""
 
+  // The workspace on screen. Set the moment the switcher moves, and kept right
+  // by Hyprland's events. The focused window can't tell us this: Hyprland sends
+  // no focus event when the switcher closes, so after a fast tap it is stale.
+  property string currentWorkspace: ""
+
   // App name and icon by window class (only found entries are kept).
   property var infoCache: ({})
 
@@ -85,6 +90,7 @@ Item {
         try { list = JSON.parse(text) } catch (e) {}
         if (!Array.isArray(list)) return
         root.clients = list
+        root.dropMissing(list)
         if (root.mru.length === 0) root.seed(list)
       }
     }
@@ -113,23 +119,69 @@ Item {
     if (!activeAddress && known.length > 0 && known[0].focusHistoryID === 0) activeAddress = mru[0]
   }
 
-  Component.onCompleted: refresh()
+  Component.onCompleted: {
+    if (Hyprland.focusedWorkspace) currentWorkspace = String(Hyprland.focusedWorkspace.id)
+    refresh()
+  }
 
-  Connections {
-    target: Hyprland
-    function onRawEvent(event) {
-      let name = event ? String(event.name) : ""
+  // The switcher's own line to Hyprland's events. Quickshell's shared one does
+  // not come back after Hyprland drops it, which left the switcher offering
+  // windows that were long closed. This one reconnects and catches up.
+  Socket {
+    id: events
+    path: Hyprland.eventSocketPath
+    connected: true
+    parser: SplitParser {
+      onRead: function(line) {
+        let cut = line.indexOf(">>")
+        if (cut > 0) root.handleEvent(line.slice(0, cut), line.slice(cut + 2))
+      }
+    }
+    onConnectionStateChanged: {
+      root.log("event socket " + (connected ? "connected" : "lost"))
+      if (connected) { workspaceProc.running = true; root.refresh() }
+      else reconnectTimer.restart()
+    }
+  }
+  Timer {
+    id: reconnectTimer
+    interval: 500
+    repeat: true
+    onTriggered: { if (events.connected) stop(); else events.connected = true }
+  }
+  Process {
+    id: workspaceProc
+    command: ["hyprctl", "activeworkspace", "-j"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        try { root.currentWorkspace = String(JSON.parse(text).id) } catch (e) {}
+      }
+    }
+  }
+
+  function handleEvent(name, data) {
       if (name === "activewindowv2") {
-        let data = String(event.data || "")
         root.noteFocus(data === "," ? "" : data)
         root.scheduleRefresh()      // a tabbed group may show another window now
+      } else if (name === "workspacev2") {
+        root.currentWorkspace = data.split(",")[0]
+      } else if (name === "focusedmonv2") {
+        root.currentWorkspace = data.split(",").pop()
       } else if (name === "closewindow") {
-        root.dropWindow(String(event.data || ""))
+        root.dropWindow(data)
         root.scheduleRefresh()
       } else if (root.listEvents.indexOf(name) !== -1) {
         root.scheduleRefresh()
       }
-    }
+  }
+
+  // Take windows that turn out to be gone off an open switcher.
+  function dropMissing(list) {
+    if (!opened) return
+    let alive = {}
+    for (let i = 0; i < list.length; i++) alive[bareAddress(list[i].address)] = true
+    let gone = apps.filter(function(a) { return !alive[a.address] })
+    for (let j = 0; j < gone.length; j++) dropWindow(gone[j].address)
   }
 
   function dropWindow(address) {
@@ -203,7 +255,11 @@ Item {
       let others = count[order[j].workspace] - 1
       if (others > 0) order[j].name += "  (+" + others + ")"
     }
-    order.sort(function(a, b) { return a.rank - b.rank })
+    // The workspace on screen always comes first, so the next one is a real move.
+    order.sort(function(a, b) {
+      let ac = a.workspace === root.currentWorkspace, bc = b.workspace === root.currentWorkspace
+      return ac !== bc ? (ac ? -1 : 1) : a.rank - b.rank
+    })
     return order
   }
 
@@ -217,6 +273,7 @@ Item {
 
   function focusWindow(app) {
     if (!app || !/^[0-9a-f]+$/.test(app.address)) return
+    currentWorkspace = app.workspace
     let target = "window = \"address:0x" + app.address + "\""
     Hyprland.dispatch("hl.dsp.focus({ " + target + " })")
     Hyprland.dispatch("hl.dsp.window.alter_zorder({ mode = \"top\", " + target + " })")
@@ -231,8 +288,8 @@ Item {
       log("open: " + list.length + " windows, active " + activeAddress)
       if (list.length === 0) return
       apps = list
-      // The first press goes to the most recent window that isn't the current one.
-      if (delta > 0) selectedIndex = list.length > 1 && list[0].address === activeAddress ? 1 : 0
+      // The first press always leaves the workspace on screen.
+      if (delta > 0) selectedIndex = list.length > 1 && list[0].workspace === currentWorkspace ? 1 : 0
       else selectedIndex = list.length - 1
       sessionScreen = focusedScreen()
       focusTimer.stop()
@@ -243,6 +300,7 @@ Item {
     }
     log("switch to " + apps[selectedIndex].name)
     focusWindow(apps[selectedIndex])
+    refresh()      // recheck against the real windows, in the background
   }
 
   // Super released: the window is already on screen; hide the switcher, hand
@@ -298,6 +356,7 @@ Item {
     return JSON.stringify({ opened: opened, sel: selectedIndex, active: activeAddress,
       apps: apps.map(function(a) { return a.name }) })
   }
+  function debugDropEvents() { events.connected = false; return "dropped" }
   function setDebug(on) {
     debugLog = String(on) === "1" || String(on) === "true"
     return debugLog ? "on" : "off"
